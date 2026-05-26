@@ -1,0 +1,231 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: transparent; overflow: hidden;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: default; }
+  #app { position: absolute; top: 0; left: 0; }
+  /* prevent drag-resize from text-selecting the whole transparent canvas */
+  * { -webkit-user-select: none; user-select: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="webamp.bundle.min.js"></script>
+<script>
+  "use strict";
+  let webamp = null;
+  let currentTracks = [];
+
+  function post(name, payload) {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[name]) {
+      window.webkit.messageHandlers[name].postMessage(payload);
+    }
+  }
+
+  function boot(skinUrl) {
+    const opts = {};
+    if (skinUrl) { opts.initialSkin = { url: skinUrl }; }
+    webamp = new Webamp(opts);
+    if (typeof webamp.onClose === "function") {
+      webamp.onClose(function () { post("quit", 1); });
+    }
+    return webamp.renderWhenReady(document.getElementById("app"));
+  }
+
+  window.__ready = boot(null);
+
+  // Report the on-screen rect of each Winamp sub-window so the native shell
+  // knows where to accept clicks (everything else is click-through).
+  const WINDOW_IDS = [
+    "main-window", "main-window-shade",
+    "equalizer-window", "equalizer-shade",
+    "playlist-window", "playlist-window-shade",
+    "gen-window",
+  ];
+  function pushRect(rects, el) {
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) rects.push({ x: r.left, y: r.top, w: r.width, h: r.height });
+  }
+  function postRects() {
+    const rects = [];
+    for (const id of WINDOW_IDS) pushRect(rects, document.getElementById(id));
+    // Open popup/context menus (ADD/REM/SEL/MISC/LIST, right-click, options) render
+    // in a portal outside the windows; include them so their items are clickable.
+    document.querySelectorAll('#webamp-context-menu .context-menu, #webamp-context-menu ul')
+      .forEach(function (el) { pushRect(rects, el); });
+    post("rects", rects);
+  }
+  setInterval(postRects, 60);
+  window.addEventListener("load", postRects);
+  // Update immediately after any interaction (so a just-opened menu is clickable).
+  document.addEventListener("mousedown", function () {
+    requestAnimationFrame(postRects);
+    setTimeout(postRects, 30);
+  }, true);
+
+  // The playlist's Save/Load/New list buttons rely on web download / file APIs that
+  // don't work under WKWebView. Route them to native handlers (real .m3u, real paths).
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest(".save-list")) { e.preventDefault(); e.stopPropagation(); post("savePlaylist", 1); }
+    else if (t.closest(".load-list")) { e.preventDefault(); e.stopPropagation(); post("loadPlaylist", 1); }
+    else if (t.closest(".new-list")) { post("newPlaylist", 1); }
+  }, true);
+
+  // ---- Hooks called from the native (Swift) side ----
+  //
+  // WKWebView's HTMLMediaElement cannot load media from a custom URL scheme,
+  // so we fetch the winamp:// URL (fetch DOES work through the scheme handler)
+  // and hand Webamp a blob: URL, which plays. setTracksToPlay actually starts a
+  // track (appendTracks only adds to the playlist without selecting one).
+
+  function toBlobTracks(tracksJson) {
+    const tracks = (typeof tracksJson === "string") ? JSON.parse(tracksJson) : tracksJson;
+    return Promise.all(tracks.map(function (t) {
+      return fetch(t.url)
+        .then(function (r) { return r.blob(); })
+        .then(function (b) {
+          return { url: URL.createObjectURL(b), metaData: { title: t.title || "", artist: t.artist || "" } };
+        });
+    }));
+  }
+
+  // Replace the playlist with these tracks and start playing.
+  window.nativeLoadAndPlay = function (tracksJson) {
+    toBlobTracks(tracksJson).then(function (blobTracks) {
+      window.__ready.then(function () {
+        webamp.setTracksToPlay(blobTracks);
+        currentTracks = blobTracks.slice();
+        postRects();
+      });
+    });
+  };
+
+  // Append tracks to the existing playlist (double-click to play).
+  window.nativeAppendTracks = function (tracksJson) {
+    toBlobTracks(tracksJson).then(function (blobTracks) {
+      window.__ready.then(function () {
+        webamp.appendTracks(blobTracks);
+        currentTracks = currentTracks.concat(blobTracks);
+        postRects();
+      });
+    });
+  };
+
+  // ---- Keyboard shortcuts ----
+  document.addEventListener("keydown", function (e) {
+    var tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;   // don't hijack playlist rename, etc.
+    if (e.metaKey || e.ctrlKey || e.altKey) return;       // leave app menu shortcuts (⌘) alone
+    if (!webamp) return;
+    var d = webamp.store.dispatch.bind(webamp.store);
+    var media = webamp.store.getState().media || {};
+    var vol = typeof media.volume === "number" ? media.volume : 50;
+    switch (e.key) {
+      case " ":                                            // play / pause toggle
+        e.preventDefault();
+        if (media.status === "PLAYING") webamp.pause(); else webamp.play();
+        break;
+      case "ArrowRight":                                   // scrub forward (Shift = 10s)
+        e.preventDefault(); if (webamp.seekForward) webamp.seekForward(e.shiftKey ? 10 : 5);
+        break;
+      case "ArrowLeft":                                    // scrub backward
+        e.preventDefault(); if (webamp.seekBackward) webamp.seekBackward(e.shiftKey ? 10 : 5);
+        break;
+      case "ArrowUp":                                      // volume up
+        e.preventDefault(); d({ type: "SET_VOLUME", volume: Math.min(100, vol + 5) });
+        break;
+      case "ArrowDown":                                    // volume down
+        e.preventDefault(); d({ type: "SET_VOLUME", volume: Math.max(0, vol - 5) });
+        break;
+      // classic Winamp transport keys
+      case "z": if (webamp.previousTrack) webamp.previousTrack(); break;
+      case "x": webamp.play(); break;
+      case "c": webamp.pause(); break;
+      case "v": if (webamp.stop) webamp.stop(); break;
+      case "b": if (webamp.nextTrack) webamp.nextTrack(); break;
+    }
+  }, true);
+
+  // ---- Session persistence ----
+  function snapshot() {
+    try {
+      var s = webamp.store.getState();
+      var eq = s.equalizer || {}, media = s.media || {}, pl = s.playlist || {};
+      var order = pl.trackOrder || [];
+      return {
+        volume: media.volume,
+        balance: media.balance,
+        position: media.timeElapsed,
+        currentIndex: order.indexOf(pl.currentTrack),
+        eq: { on: !!eq.on, auto: !!eq.auto, sliders: eq.sliders || {} },
+      };
+    } catch (e) { return null; }
+  }
+  setInterval(function () { var s = snapshot(); if (s) post("state", s); }, 2000);
+
+  function applySettings(st) {
+    try {
+      var d = webamp.store.dispatch.bind(webamp.store);
+      if (st && st.eq) {
+        var sl = st.eq.sliders || {};
+        Object.keys(sl).forEach(function (b) {
+          var band = (b === "preamp") ? "preamp" : (isNaN(+b) ? b : +b);
+          d({ type: "SET_BAND_VALUE", band: band, value: sl[b] });
+        });
+        d({ type: st.eq.on ? "SET_EQ_ON" : "SET_EQ_OFF" });
+      }
+      if (st && typeof st.volume === "number") d({ type: "SET_VOLUME", volume: st.volume });
+      if (st && typeof st.balance === "number") d({ type: "SET_BALANCE", balance: st.balance });
+    } catch (e) {}
+  }
+
+  // Restore a saved session: re-add tracks (as blobs), apply EQ/volume, cue the last track.
+  window.nativeRestore = function (tracksJson, settingsJson, index, position) {
+    var settings = (settingsJson && settingsJson !== "null") ? JSON.parse(settingsJson) : null;
+    var tracks = (typeof tracksJson === "string") ? JSON.parse(tracksJson) : (tracksJson || []);
+    if (!tracks.length) { window.__ready.then(function () { applySettings(settings); }); return; }
+    toBlobTracks(tracks).then(function (blobTracks) {
+      window.__ready.then(function () {
+        webamp.appendTracks(blobTracks);
+        currentTracks = currentTracks.concat(blobTracks);
+        applySettings(settings);
+        try {
+          var order = (webamp.store.getState().playlist || {}).trackOrder || [];
+          if (index >= 0 && index < order.length) {
+            webamp.store.dispatch({ type: "PLAY_TRACK", id: order[index] });
+            setTimeout(function () {
+              if (position > 0 && webamp.seekToTime) { try { webamp.seekToTime(position); } catch (e) {} }
+              webamp.pause();   // cue where you left off; press play to resume
+            }, 300);
+          }
+        } catch (e) {}
+        postRects();
+      });
+    });
+  };
+
+  // Recreate with the new skin (fetched to a blob first — scheme URLs hang
+  // renderWhenReady), reusing the already-loaded blob tracks (no re-download).
+  window.nativeLoadSkin = function (skinUrl) {
+    var keep = currentTracks.slice();
+    var prep = skinUrl
+      ? fetch(skinUrl).then(function (r) { return r.blob(); }).then(function (b) { return URL.createObjectURL(b); })
+      : Promise.resolve(null);
+    prep.then(function (blobUrl) {
+      try { webamp.dispose(); } catch (e) {}
+      document.getElementById("app").innerHTML = "";
+      window.__ready = boot(blobUrl).then(function () {
+        if (keep.length) { webamp.appendTracks(keep); currentTracks = keep.slice(); }
+        postRects();
+      });
+    });
+  };
+</script>
+</body>
+</html>

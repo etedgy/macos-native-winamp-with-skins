@@ -1,0 +1,15 @@
+# Build artifacts
+Winamp.app/
+Winamp.zip
+Winamp.iconset/
+
+# Generated app icon (run build.sh / makeicon.swift to regenerate)
+Resources/Winamp.icns
+
+# Third-party community skins are downloaded locally, not committed.
+# Only the classic base skin (shipped with Webamp, MIT) is tracked.
+Resources/skins/*.wsz
+!Resources/skins/base-2.91.wsz
+
+# macOS
+.DS_Store
