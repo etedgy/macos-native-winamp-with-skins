@@ -128,6 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Winamp", isDirectory: true)
     private var liveState: [String: Any] = [:]  // latest eq/volume/balance/index/position from JS
+    private var spotify: SpotifyAuth!
+    private var librespot: Librespot!
+    private var spotifyNowPlayingItem: NSMenuItem?
     private var savedState: [String: Any]?
     private var didRestore = false
     private var launchedWithFile = false
@@ -143,6 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let skinsRoot = res.appendingPathComponent("skins")
         handler = SchemeHandler(webRoot: webRoot, skinsRoot: skinsRoot)
 
+        let envClientId = (ProcessInfo.processInfo.environment["SPOTIFY_CLIENT_ID"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        spotify = SpotifyAuth(supportDir: supportDir, clientId: envClientId)
+        librespot = Librespot(supportDir: supportDir)
+        librespot.onStatus = { [weak self] status in
+            DispatchQueue.main.async { self?.spotifyNowPlayingItem?.title = status }
+        }
+
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(handler, forURLScheme: SchemeHandler.scheme)
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -152,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         config.userContentController.add(self, name: "loadPlaylist")
         config.userContentController.add(self, name: "newPlaylist")
         config.userContentController.add(self, name: "state")
+        config.userContentController.add(self, name: "spotifyToken")
+        config.userContentController.add(self, name: "spotifyState")
 
         try? FileManager.default.createDirectory(at: supportDir.appendingPathComponent("Skins"),
                                                  withIntermediateDirectories: true)
@@ -231,6 +244,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             playlistURLs.removeAll()
         case "state":
             if let dict = message.body as? [String: Any] { liveState = dict; saveState() }
+        case "spotifyToken":
+            // The Web Playback SDK's getOAuthToken callback asks for a fresh token.
+            spotify.currentToken { [weak self] result in
+                DispatchQueue.main.async {
+                    if case .success(let t) = result {
+                        self?.js("window.__spotifyDeliverToken(\(Self.jsString(t)))")
+                    } else {
+                        self?.js("window.__spotifyDeliverToken(null)")
+                    }
+                }
+            }
+        case "spotifyState":
+            updateSpotifyNowPlaying(message.body as? [String: Any])
         case "rects":
             guard let arr = message.body as? [[String: Any]] else { return }
             var rs: [NSRect] = []
@@ -253,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         restoreIfNeeded()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { saveState() }
+    func applicationWillTerminate(_ notification: Notification) { librespot?.stop(); saveState() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
 
@@ -537,7 +563,114 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         skinMenu.addItem(withTitle: "Load Skin (.wsz)\u{2026}", action: #selector(loadSkinFile), keyEquivalent: "k")
         skinItem.submenu = skinMenu
 
+        let spotifyItem = NSMenuItem(); main.addItem(spotifyItem)
+        let spotifyMenu = NSMenu(title: "Spotify")
+        let connect = NSMenuItem(title: "Connect to Spotify\u{2026}", action: #selector(spotifyConnect), keyEquivalent: "")
+        connect.target = self
+        spotifyMenu.addItem(connect)
+        let disconnect = NSMenuItem(title: "Disconnect", action: #selector(spotifyDisconnect), keyEquivalent: "")
+        disconnect.target = self
+        spotifyMenu.addItem(disconnect)
+        spotifyMenu.addItem(.separator())
+        let nowPlaying = NSMenuItem(title: "Not playing", action: nil, keyEquivalent: "")
+        nowPlaying.isEnabled = false
+        spotifyMenu.addItem(nowPlaying)
+        spotifyNowPlayingItem = nowPlaying
+        spotifyMenu.addItem(.separator())
+        let setId = NSMenuItem(title: "Set Client ID\u{2026}", action: #selector(spotifySetClientId), keyEquivalent: "")
+        setId.target = self
+        spotifyMenu.addItem(setId)
+        spotifyItem.submenu = spotifyMenu
+
         NSApp.mainMenu = main
+    }
+
+    // MARK: - Spotify
+
+    private static func jsString(_ s: String) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: [s])
+        if let data = data, let arr = String(data: data, encoding: .utf8) {
+            return String(arr.dropFirst().dropLast())   // strip the [ ] of a 1-element array
+        }
+        return "\"\""
+    }
+
+    @objc func spotifyConnect() {
+        guard spotify.hasClientId else { promptForClientId { ok in if ok { self.spotifyConnect() } }; return }
+        spotify.currentToken { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .success(let token):
+                    self.onSpotifyToken(token)
+                case .failure:
+                    self.spotify.interactiveAuth { r in
+                        DispatchQueue.main.async {
+                            switch r {
+                            case .success(let token): self.onSpotifyToken(token)
+                            case .failure(let e): self.showSpotifyError(e)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func onSpotifyToken(_ token: String) {
+        librespot.start(accessToken: token)   // native playback device
+        emit("window.nativeSpotifyConnect(\(Self.jsString(token)), \(Self.jsString(Librespot.deviceName)))")
+    }
+
+    @objc func spotifyDisconnect() {
+        librespot.stop()
+        spotify.clear()
+        emit("window.nativeSpotifyDisconnect()")
+        spotifyNowPlayingItem?.title = "Not playing"
+    }
+
+    @objc func spotifySetClientId() { promptForClientId { _ in } }
+
+    private func promptForClientId(_ done: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Spotify Client ID"
+        alert.informativeText = "Paste the Client ID from your Spotify Developer app. "
+            + "Add this redirect URI to that app: \(SpotifyAuth.redirectURI)\n"
+            + "Spotify playback requires a Premium account."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = spotify.clientId
+        field.placeholderString = "e.g. 0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d"
+        alert.accessoryView = field
+        let resp = alert.runModal()
+        if resp == .alertFirstButtonReturn {
+            let id = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if id.isEmpty { done(false); return }
+            spotify.setClientId(id)
+            done(true)
+        } else {
+            done(false)
+        }
+    }
+
+    private func showSpotifyError(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = "Spotify"
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+
+    private func updateSpotifyNowPlaying(_ body: [String: Any]?) {
+        guard let body = body else { return }
+        if let title = body["title"] as? String, !title.isEmpty {
+            let artist = (body["artist"] as? String) ?? ""
+            let paused = (body["paused"] as? Bool) ?? false
+            let prefix = paused ? "\u{23F8} " : "\u{266A} "
+            spotifyNowPlayingItem?.title = prefix + (artist.isEmpty ? title : "\(artist) \u{2013} \(title)")
+        } else if let status = body["status"] as? String {
+            spotifyNowPlayingItem?.title = status
+        }
     }
 
     @objc func openSkinsFolder() {
