@@ -30,29 +30,31 @@ VIS/EQ   librespot --backend pipe → S16LE PCM (44.1kHz stereo) → Swift → w
   spawn with token/cache/bitrate, rodio backend now; `pcmMode`/`onPCM` ready for
   the pipe route).
 - `Sources/main.swift` — Spotify menu, token bridge, librespot lifecycle.
-- `Resources/web/spotify.js` — control plane (device discovery + transport +
-  now-playing via Web API).
+- `Resources/web/spotify.js` — control plane: device discovery, transport,
+  now-playing, **reflection of Spotify state into Webamp UI** (skin marquee +
+  clock + position bar + playlist), and re-routing of skin clicks / sliders /
+  keyboard / public methods back to the Spotify Web API.
 - `Resources/web/index.html` — routes transport keys to Spotify when connected.
 - `build.sh` — bundles + signs librespot into `Contents/MacOS/`.
 
 ## Stage status
 
 - [x] OAuth PKCE + token refresh
-- [~] **Stage A** native playback via librespot — code complete, blocked on testing
+- [x] **Stage A** native playback via librespot (verified live)
+- [x] Control plane: skin transport buttons, keyboard, volume, seek bar
+- [x] Now-playing on the skin (marquee + time + position bar)
+- [x] Spotify queue shown in Webamp playlist (current + next 24)
 - [ ] **Stage B** pipe PCM into the WebView (AudioWorklet playback)
 - [ ] **Stage C** 10-band EQ (biquads mirroring Webamp sliders + preamp)
 - [ ] **Stage D** visualizer fed from the analyser
 - [ ] **Stage E** in-app search/browse window → play on the engine
+- [ ] Double-click on a playlist row → jump Spotify to that queue position
 
-## BLOCKER (Spotify-side, not a code bug)
+## Premium-propagation note
 
-Right after upgrading to Premium, the Web API returns 403 *"Active premium
-subscription required for the owner of the app. When the subscription status
-changes, it can take a few hours before requests are allowed again."* This is
-Premium-propagation lag; all playback/search calls 403 until it clears. librespot
-also needs Premium to play.
-
-Re-test (200 = unblocked; 401 = reconnect in-app to refresh the token):
+If you just upgraded Spotify Premium, the Web API may return 403 *"Active
+premium subscription required for the owner of the app..."* for up to a few
+hours. Re-test (200 = unblocked; 401 = reconnect in-app to refresh the token):
 
 ```sh
 TOKEN=$(python3 -c "import json,os;print(json.load(open(os.path.expanduser('~/Library/Application Support/Winamp/spotify.json')))['accessToken'])")
