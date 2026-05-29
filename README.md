@@ -42,8 +42,6 @@ things a web page can't do on its own, so it feels like a real Mac app:
 - **Double Size** mode (`⌘D`)
 - **Session persistence** — playlist, last track + position, EQ, volume/balance, and
   Double-Size are restored on relaunch
-- **Spotify integration** — connect a Spotify Premium account (OAuth/PKCE) and drive
-  playback with the classic Winamp transport keys (see below)
 - **Universal binary** (Apple Silicon + Intel), ad-hoc signed
 
 ## Requirements
@@ -77,34 +75,6 @@ python3 scripts/fetch_skins.py 200      # grabs ~200 into Resources/skins/
 or, at runtime, drop any `.wsz` into **Skins → Open Skins Folder**
 (`~/Library/Application Support/Winamp/Skins/`) — they appear in the Skins menu on
 next launch. **Load Skin… (⌘K)** loads a one-off `.wsz`.
-
-## Spotify integration
-
-Connect a Spotify account and the Winamp transport keys (`Space`, `Z X C V B`,
-arrows) drive Spotify instead of local playback. Now-playing shows in the
-**Spotify** menu.
-
-One-time setup (you bring your own Spotify app — no keys are bundled):
-
-1. Create an app at the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
-2. Add this **Redirect URI** to it exactly: `http://127.0.0.1:8888/callback`
-3. Copy the app's **Client ID** and give it to Winamp, either:
-   - **Spotify → Set Client ID…**, or
-   - launch with `SPOTIFY_CLIENT_ID=<id> open Winamp.app`
-4. **Spotify → Connect to Spotify…** — a login window appears; authorize once.
-   Tokens are stored in `~/Library/Application Support/Winamp/spotify.json` and
-   refreshed automatically. **Spotify → Disconnect** clears them.
-
-Auth uses the Authorization Code + PKCE flow, so there is **no client secret** to
-store.
-
-**Where the audio plays.** Spotify audio is DRM-protected (Widevine), and
-`WKWebView` on macOS has no Widevine, so the in-app Web Playback SDK device
-usually can't render audio. When that happens Winamp degrades gracefully: it
-controls whatever Spotify device is already active (your phone, the desktop app,
-another browser) over the Connect API. Transport, seek, volume and now-playing all
-work; only the speaker that actually plays differs. **Spotify Premium is required**
-either way.
 
 ## Keyboard shortcuts
 

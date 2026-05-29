@@ -28,18 +28,6 @@ cp -R Resources/web   "$BUNDLE/Contents/Resources/web"
 cp -R Resources/skins "$BUNDLE/Contents/Resources/skins"
 cp Resources/Winamp.icns "$BUNDLE/Contents/Resources/Winamp.icns"
 
-echo "==> Bundling librespot (Spotify playback engine), if available"
-LIBRESPOT="$(command -v librespot || true)"
-if [ -n "$LIBRESPOT" ]; then
-  cp "$LIBRESPOT" "$BUNDLE/Contents/MacOS/librespot"
-  chmod +x "$BUNDLE/Contents/MacOS/librespot"
-  # Sign the nested helper before the outer bundle so --strict verify passes.
-  codesign --force --sign - "$BUNDLE/Contents/MacOS/librespot"
-  echo "    bundled $LIBRESPOT"
-else
-  echo "    librespot not found on PATH — app will fall back to a system install at runtime"
-fi
-
 echo "==> Writing Info.plist"
 cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
